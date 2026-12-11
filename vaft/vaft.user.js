@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TwitchAdSolutions (vaft)
 // @namespace    https://github.com/pixeltris/TwitchAdSolutions
-// @version      37.0.3
+// @version      37.0.4
 // @description  Multiple solutions for blocking Twitch ads (vaft)
 // @updateURL    https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js
 // @downloadURL  https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js
@@ -13,7 +13,7 @@
 // ==/UserScript==
 (function() {
     'use strict';
-    const ourTwitchAdSolutionsVersion = 27;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 28;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping vaft as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         return;
@@ -58,6 +58,8 @@
         scope.AllSegmentsAreAdSegments = false;
     }
     let isActivelyStrippingAds = false;
+    let lastWaitReason = null;
+    let lastWaitPageUrl = null;
     let localStorageHookFailed = false;
     const twitchWorkers = [];
     const workerStringConflicts = [
@@ -200,11 +202,12 @@
                 twitchWorkers.push(this);
                 this.addEventListener('message', (e) => {
                     if (e.data.key == 'UpdateAdBlockBanner') {
+                        updateReloadFromAdStatus(e.data);
                         updateAdblockBanner(e.data);
                     } else if (e.data.key == 'PauseResumePlayer') {
                         doTwitchPlayerTask(true, false);
                     } else if (e.data.key == 'ReloadPlayer') {
-                        queueWorkerReload(e.data.reason);
+                        queueWorkerReload(e.data.reason, e.data.channelName);
                     }
                 });
                 this.addEventListener('message', async event => {
@@ -241,7 +244,7 @@
         return req.responseText;
     }
     function hookWorkerFetch() {
-        console.log('hookWorkerFetch (vaft) 37.0.3');
+        console.log('hookWorkerFetch (vaft) 37.0.4');
         const realFetch = fetch;
         let reportedPlaylistError = false;
         async function fetchPlaylist(url, options, processPlaylist) {
@@ -528,7 +531,7 @@
         const currentResolution = streamInfo.Urls[url];
         const mainHasResumed = haveAdTags && SimulatedAdsDepth === 0 && !AllSegmentsAreAdSegments &&
             IsAdStrippingEnabled && currentResolution?.Codecs.startsWith('avc') && hasResumedMainVideo(textStr);
-        let waitingForLiveVideo = false;
+        let waitReason = null;
         if (mainHasResumed) {
             // Keep blanking the old ad segments still inside this sliding playlist window.
             textStr = stripAdSegments(textStr, false, streamInfo);
@@ -544,6 +547,7 @@
                 streamInfo.IsShowingAd = true;
                 postMessage({
                     key: 'UpdateAdBlockBanner',
+                    channelName: streamInfo.ChannelName,
                     isMidroll: streamInfo.IsMidroll,
                     hasAds: streamInfo.IsShowingAd,
                     isStrippingAdSegments: false
@@ -573,13 +577,14 @@
                 streamInfo.IsUsingModifiedM3U8 = true;
                 streamInfo.LastPlayerReload = Date.now();
                 postMessage({
-                    key: 'ReloadPlayer', reason: 'ad start'
+                    key: 'ReloadPlayer', reason: 'ad start', channelName: streamInfo.ChannelName
                 });
             }
             const adSearch = currentResolution.adSearch ??= {};
             let backupPlayerType = null;
             let backupM3u8 = null;
             let fallbackM3u8 = null;
+            let skippedIncompatibleBackup = false;
             let startIndex = 0;
             let isDoingMinimalRequests = false;
             if (streamInfo.LastPlayerReload > Date.now() - PlayerReloadMinimalRequestsTime) {
@@ -621,6 +626,7 @@
                                 if (m3u8Text) {
                                     if (Number.isFinite(mainSequence) && Math.abs(getLastMediaSequence(m3u8Text) - mainSequence) > 10) {
                                         // This timeline would stall the player. The next candidate can still match.
+                                        skippedIncompatibleBackup = true;
                                         break;
                                     }
                                     if (playerType == FallbackPlayerType) {
@@ -669,8 +675,17 @@
             const stripHevc = isHevc && streamInfo.ModifiedM3U8;
             if (IsAdStrippingEnabled || stripHevc) {
                 textStr = stripAdSegments(textStr, stripHevc, streamInfo);
-                waitingForLiveVideo = streamInfo.IsStrippingAdSegments &&
-                    (Boolean(stripHevc) || AllSegmentsAreAdSegments || getTrailingLiveSegments(textStr) === 0);
+                if (streamInfo.IsStrippingAdSegments) {
+                    if (stripHevc || AllSegmentsAreAdSegments) {
+                        waitReason = stripHevc ? 'waiting for the codec switch' : 'all-segment stripping enabled';
+                    } else if (getTrailingLiveSegments(textStr) === 0) {
+                        if (backupM3u8) {
+                            waitReason = 'selected backup has no live-labelled tail';
+                        } else {
+                            waitReason = skippedIncompatibleBackup ? 'no usable backup after a timeline mismatch' : 'no usable backup playlist';
+                        }
+                    }
+                }
             }
         } else if (streamInfo.IsShowingAd) {
             console.log('Finished blocking ads');
@@ -682,7 +697,7 @@
                 streamInfo.IsUsingModifiedM3U8 = false;
                 streamInfo.LastPlayerReload = Date.now();
                 postMessage({
-                    key: 'ReloadPlayer', reason: 'ad end'
+                    key: 'ReloadPlayer', reason: 'ad end', channelName: streamInfo.ChannelName
                 });
             } else {
                 postMessage({
@@ -692,10 +707,12 @@
         }
         postMessage({
             key: 'UpdateAdBlockBanner',
+            channelName: streamInfo.ChannelName,
             isMidroll: streamInfo.IsMidroll,
             hasAds: streamInfo.IsShowingAd,
             isStrippingAdSegments: streamInfo.IsShowingAd && streamInfo.IsStrippingAdSegments,
-            waitingForLiveVideo,
+            waitingForLiveVideo: waitReason !== null,
+            waitReason,
             numStrippedAdSegments: streamInfo.NumStrippedAdSegments
         });
         return textStr;
@@ -781,7 +798,46 @@
         lastFixTime: 0,
         isLive: true
     };
+    let lastAdErrorRecovery = null;
+    function recoverAdPlaybackError() {
+        if (!lastWaitReason && !lastAdErrorRecovery) {
+            return;
+        }
+        const pageUrl = document.location.href;
+        const root = document.querySelector('.video-player');
+        const video = root?.querySelector('video');
+        if (!video) {
+            return;
+        }
+        if (lastAdErrorRecovery?.pageUrl === pageUrl) {
+            if (!video.paused && video.readyState >= 3) {
+                lastAdErrorRecovery.played = true;
+            }
+            if (!lastAdErrorRecovery.played || Date.now() - lastAdErrorRecovery.time < 60000) {
+                return;
+            }
+        }
+        lastAdErrorRecovery = null;
+        if (!lastWaitReason || lastWaitPageUrl !== pageUrl || !video.paused || video.readyState >= 3 ||
+            !root.querySelector('[data-a-target="player-play-pause-button"]:disabled') || !/#4000\b/.test(root.innerText)) {
+            return;
+        }
+        lastAdErrorRecovery = { pageUrl, time: Date.now(), played: false };
+        pendingWorkerReload = null;
+        const restart = root.querySelector('button[aria-label="Restart player"]:not(:disabled)');
+        try {
+            if (restart) {
+                console.log('VAFT 37.0.4 restarting after player error #4000 during an ad wait');
+                restart.click();
+            } else {
+                doTwitchPlayerTask(false, true, null, true);
+            }
+        } catch {
+            console.warn('VAFT could not restart the player after error #4000');
+        }
+    }
     function monitorPlayerBuffering() {
+        recoverAdPlaybackError();
         if (playerForMonitoringBuffering) {
             try {
                 const player = playerForMonitoringBuffering.player;
@@ -861,6 +917,12 @@
         setTimeout(monitorPlayerBuffering, PlayerBufferingDelay);
     }
     function updateAdblockBanner(data) {
+        const reason = data.waitReason || null;
+        if (reason && (reason !== lastWaitReason || lastWaitPageUrl !== document.location.href)) {
+            console.log('VAFT 37.0.4 waiting for live video: ' + reason);
+        }
+        lastWaitReason = reason;
+        lastWaitPageUrl = reason ? document.location.href : null;
         const playerRootDiv = document.querySelector('.video-player');
         if (playerRootDiv != null) {
             let adBlockDiv = null;
@@ -926,28 +988,48 @@
         };
     }
     let pendingWorkerReload = null;
-    function queueWorkerReload(reason) {
-        const pageUrl = document.location.href;
-        if (pendingWorkerReload && pendingWorkerReload.pageUrl === pageUrl) {
-            pendingWorkerReload.count++;
-            pendingWorkerReload.reason = reason;
-            return;
-        }
-        const batch = { pageUrl, reason, count: 1 };
-        pendingWorkerReload = batch;
-        // Workers can report the same transition a few milliseconds apart. Give them
-        // one fixed window so even a continuing burst cannot postpone the first reload.
-        setTimeout(() => {
+    const adTransitionSettleMs = 1500;
+    function scheduleWorkerReload(batch, delay) {
+        batch.timer = setTimeout(() => {
             if (pendingWorkerReload !== batch) {
                 return;
             }
             pendingWorkerReload = null;
-            if (document.location.href === pageUrl) {
+            if (document.location.href === batch.pageUrl) {
                 doTwitchPlayerTask(false, true, batch);
             }
-        }, 100);
+        }, delay);
     }
-    function doTwitchPlayerTask(isPausePlay, isReload, batch) {
+    function queueWorkerReload(reason, channelName) {
+        const pageUrl = document.location.href;
+        const previous = pendingWorkerReload;
+        const sameChannel = previous && previous.pageUrl === pageUrl && previous.channelName === channelName;
+        if (sameChannel && previous.reason === reason) {
+            previous.count++;
+            return;
+        }
+        if (previous) {
+            clearTimeout(previous.timer);
+        }
+        const batch = { pageUrl, channelName, reason, count: sameChannel ? previous.count + 1 : 1, timer: null };
+        pendingWorkerReload = batch;
+        // A stable ad start needs a quick codec switch. Let contradictory reports settle
+        // before replacing the player again. Playlist delivery continues during this timer.
+        scheduleWorkerReload(batch, reason === 'ad end' || sameChannel ? adTransitionSettleMs : 100);
+    }
+    function updateReloadFromAdStatus(data) {
+        const batch = pendingWorkerReload;
+        if (!batch || batch.reason !== 'ad end' || batch.channelName !== data.channelName || batch.pageUrl !== document.location.href) {
+            return;
+        }
+        if (data.hasAds && batch.timer !== null) {
+            clearTimeout(batch.timer);
+            batch.timer = null;
+        } else if (!data.hasAds && batch.timer === null) {
+            scheduleWorkerReload(batch, adTransitionSettleMs);
+        }
+    }
+    function doTwitchPlayerTask(isPausePlay, isReload, batch, fatalAdError = false) {
         const playerAndState = getPlayerAndState();
         if (!playerAndState) {
             console.log('Could not find react root');
@@ -963,7 +1045,7 @@
             console.log('Could not find player state');
             return;
         }
-        if (player.isPaused() || player.core?.paused) {
+        if (!fatalAdError && (player.isPaused() || player.core?.paused)) {
             return;
         }
         playerBufferState.lastFixTime = Date.now();
@@ -994,7 +1076,7 @@
             } catch {}
             pendingWorkerReload = null;
             const trigger = batch ? `, ${batch.count} worker request${batch.count === 1 ? '' : 's'}, last ${batch.reason || 'unspecified'}` : '';
-            console.log(`Reloading Twitch player (vaft 37.0.3${trigger})`);
+            console.log(`Reloading Twitch player (vaft 37.0.4${fatalAdError ? ', error #4000 during ad wait' : trigger})`);
             playerState.setSrc({ isNewMediaPlayerInstance: true, refreshAccessToken: true });
             postTwitchWorkerMessage('TriggeredPlayerReload');
             player.play();

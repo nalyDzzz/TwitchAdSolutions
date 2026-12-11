@@ -68,6 +68,73 @@ async function startWorker(filename) {
 }
 
 for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
+    test(filename + ' restarts a fatal error 4000 during a wait once, respecting ordinary pauses', t => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+        const video = { paused: true, readyState: 0 };
+        const overlay = { style: {}, P: {} };
+        let restarts = 0;
+        let hasRestartButton = true;
+        let playDisabled = false;
+        const player = { isPaused: () => video.paused, play() {} };
+        const component = {
+            props: { mediaPlayerInstance: player, content: { type: 'live' } },
+            setPlayerActive() {}, setInitialPlaybackSettings() {}, setSrc() { restarts++; }
+        };
+        const reactRoot = { __reactContainerFixture: { stateNode: component } };
+        const playerRoot = {
+            innerText: 'Waiting for live video',
+            querySelector(selector) {
+                if (selector === '.adblock-overlay') return overlay;
+                if (selector === 'video') return video;
+                if (selector.includes('player-play-pause-button')) return playDisabled ? {} : null;
+                if (selector.includes('Restart player') && hasRestartButton) return { click: () => restarts++ };
+                return null;
+            },
+        };
+        const page = startPage(filename, {
+            setTimeout, clearTimeout, Date,
+            document: { location: new URL('https://www.twitch.tv/demo'),
+                querySelector: s => ({ '.video-player': playerRoot, '#root': reactRoot })[s] || null }
+        });
+        const worker = new page.Worker('blob:https://www.twitch.tv/fixture');
+        URL.revokeObjectURL(worker.url);
+        worker.dispatchEvent(new MessageEvent('message', { data: { key: 'UpdateAdBlockBanner',
+            hasAds: true, waitingForLiveVideo: true, waitReason: 'no usable backup playlist' } }));
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 0);
+        playDisabled = true;
+        playerRoot.innerText = 'Network error #2000';
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 0, 'an unrelated player error must not trigger recovery');
+        playDisabled = false;
+        playerRoot.innerText = 'This video is unavailable (Error #4000)';
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 0, 'do not override a pause with a usable Play control');
+        playDisabled = true;
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 1);
+        t.mock.timers.tick(62000);
+        assert.equal(restarts, 1, 'a persistent error cannot start a retry loop');
+        video.readyState = 4;
+        video.paused = false;
+        t.mock.timers.tick(600);
+        video.readyState = 0;
+        video.paused = true;
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 2, 'recovery is available again after healthy playback');
+        hasRestartButton = false;
+        video.readyState = 4;
+        video.paused = false;
+        t.mock.timers.tick(62000);
+        video.readyState = 0;
+        video.paused = true;
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 3, 'the player can be restarted without 7TV');
+        page.document.location.pathname = '/another-channel';
+        t.mock.timers.tick(600);
+        assert.equal(restarts, 3, 'a wait on the previous page cannot restart the new player');
+    });
+
     test(filename + ' coalesces a worker reload burst and preserves later recovery', t => {
         t.mock.timers.enable({ apis: ['setTimeout'] });
         let reloads = 0;
@@ -81,7 +148,7 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         const root = { __reactContainerFixture: { stateNode: component } };
         const location = new URL('https://www.twitch.tv/demo');
         const page = startPage(filename, {
-            setTimeout, console: { log: msg => logs.push(msg) },
+            setTimeout, clearTimeout, console: { log: msg => logs.push(msg) },
             document: { location, querySelector: selector => selector === '#root' ? root : null }
         });
         const workers = Array.from({ length: 3 }, () => {
@@ -90,34 +157,61 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
             return worker;
         });
         const request = (worker, reason) => worker.dispatchEvent(new MessageEvent('message', {
-            data: { key: 'ReloadPlayer', reason }
+            data: { key: 'ReloadPlayer', reason, channelName: 'demo' }
+        }));
+        const banner = (hasAds, channelName = 'demo') => workers[0].dispatchEvent(new MessageEvent('message', {
+            data: { key: 'UpdateAdBlockBanner', hasAds, channelName }
         }));
         request(workers[0], 'ad start');
         t.mock.timers.tick(7);
         request(workers[1], 'ad start');
         t.mock.timers.tick(9);
         request(workers[2], 'ad end');
-        t.mock.timers.tick(100);
+        t.mock.timers.tick(1500);
         assert.equal(reloads, 1, 'three worker messages 16 ms apart should rebuild the player once');
         assert.ok(logs.some(msg => msg.includes('3 worker requests') && msg.includes('ad end')));
 
         request(workers[1], 'ad end');
-        t.mock.timers.tick(100);
+        t.mock.timers.tick(1500);
         assert.equal(reloads, 2, 'a later recovery still runs');
         request(workers[1], 'ad end');
         paused = true;
-        t.mock.timers.tick(100);
+        t.mock.timers.tick(1500);
         assert.equal(reloads, 2, 'a user pause during the batch is respected');
         paused = false;
+
+        // Brave reported end -> start -> end 472 and 513 ms apart, then continued stripping.
+        request(workers[0], 'ad end');
+        t.mock.timers.tick(472);
+        request(workers[1], 'ad start');
+        t.mock.timers.tick(513);
+        request(workers[2], 'ad end');
+        banner(true);
+        t.mock.timers.tick(3000);
+        assert.equal(reloads, 2, 'contradictory transitions must not repeatedly empty the player');
+        banner(false, 'different-channel');
+        t.mock.timers.tick(1500);
+        assert.equal(reloads, 2, 'an unrelated channel cannot confirm recovery');
+        banner(false);
+        t.mock.timers.tick(800);
+        banner(true);
+        t.mock.timers.tick(1000);
+        assert.equal(reloads, 2, 'a new ad report interrupts end confirmation');
+        banner(false);
+        t.mock.timers.tick(800);
+        banner(false);
+        t.mock.timers.tick(700);
+        assert.equal(reloads, 3, 'consistent clean reports allow exactly one recovery');
+
         request(workers[0], 'ad start');
         location.pathname = '/other-channel';
         t.mock.timers.tick(100);
-        assert.equal(reloads, 2, 'a request for the previous channel cannot reload the new page');
+        assert.equal(reloads, 3, 'a request for the previous channel cannot reload the new page');
         request(workers[2], 'ad start');
         page.reloadTwitchPlayer();
-        assert.equal(reloads, 3, 'manual reload stays immediate');
+        assert.equal(reloads, 4, 'manual reload stays immediate');
         t.mock.timers.tick(100);
-        assert.equal(reloads, 3, 'the pending automatic reload was satisfied by the manual reload');
+        assert.equal(reloads, 4, 'the pending automatic reload was satisfied by the manual reload');
     });
 
     test(filename + ' processes a playlist without server time or codecs', async () => {
@@ -185,6 +279,7 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         routes.set(variant, datedBreak);
         await worker.fetch(variant);
         assert.equal(messages.at(-1).waitingForLiveVideo, true);
+        assert.equal(messages.at(-1).waitReason, 'selected backup has no live-labelled tail');
 
         // A single live segment, a live source before the ad, or a newer ad is insufficient.
         for (const premature of [
@@ -199,6 +294,7 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         routes.set(variant, resumed);
         assert.equal(await (await worker.fetch(variant)).text(), resumed);
         assert.equal(messages.at(-1).hasAds, false);
+        assert.equal(messages.at(-1).waitReason, null);
         assert.equal(worker.AdSegmentCache.has('ad.ts'), true);
         assert.equal(worker.AdSegmentCache.has('live-b.ts'), false);
         await worker.fetch(variant);
@@ -206,6 +302,20 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         await worker.fetch(variant);
         assert.equal(messages.at(-1).isStrippingAdSegments, false);
         assert.deepEqual(messages.filter(m => m.key === 'ReloadPlayer').map(m => m.reason), ['ad end']);
+    });
+
+    test(filename + ' distinguishes a missing backup from an HEVC codec switch', async () => {
+        const { worker, routes, messages } = await startWorker(filename);
+        const hevc = variant + '&codec=hevc';
+        routes.set(master, masterBody + '\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1920x1080,CODECS="hvc1.1.6.L120"\n' + hevc);
+        await worker.fetch(master);
+        worker.BackupPlayerTypes = [];
+        routes.set(variant, adBreak);
+        routes.set(hevc, adBreak);
+        await worker.fetch(variant);
+        assert.equal(messages.at(-1).waitReason, 'no usable backup playlist');
+        await worker.fetch(hevc);
+        assert.equal(messages.at(-1).waitReason, 'waiting for the codec switch');
     });
 
     test(filename + ' ignores a late backup response after main video resumes', async () => {
@@ -243,6 +353,7 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
             routes.set(backup, live(backupSeq));
             assert.equal(await (await worker.fetch(variant)).text(), useBackup ? live(backupSeq) : mainAd);
             assert.equal(worker.AdSegmentCache.has('ad.ts'), !useBackup);
+            assert.equal(messages.at(-1).waitReason, useBackup ? null : 'no usable backup after a timeline mismatch');
             routes.set(variant, live(mainSeq + 1));
             assert.equal(await (await worker.fetch(variant)).text(), live(mainSeq + 1));
             assert.equal(info.IsShowingAd, false);
