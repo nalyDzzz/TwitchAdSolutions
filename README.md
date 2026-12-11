@@ -1,12 +1,12 @@
 # TwitchAdSolutions
 
-This fork maintains VAFT from the archived [pixeltris project](https://github.com/pixeltris/TwitchAdSolutions). Test build **37.0.1** addresses playlist-processing errors that can leave the player waiting, and keeps AVC playback on the main timeline when a backup's segment numbers jump too far. The segment-number check follows the approach documented in [ryanbr's December 9 release](https://github.com/ryanbr/TwitchAdSolutions/releases/tag/v68.5.130).
+This fork maintains VAFT from the archived [pixeltris project](https://github.com/pixeltris/TwitchAdSolutions). Test build **37.0.2** tries the next backup if the first one's segment numbers are too far apart. During AVC playback, it returns to the main stream when Twitch marks a switch back to live and delivers two consecutive live segments. Older ad segments can still be present in the same playlist. The segment-number check follows the approach documented in [ryanbr's December 9 release](https://github.com/ryanbr/TwitchAdSolutions/releases/tag/v68.5.130).
 
 ### Test VAFT with uBlock Origin
 
-1. In **Dashboard → My filters**, add `twitch.tv##+js(twitch-videoad)` if it is missing and apply changes.
-2. In **Settings → I am an advanced user → gears**, replace the old VAFT URL in `userResourcesLocation` with the [raw 37.0.1 script](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/c1da221d6e8e6ca04f36e15fde82a696eb24a31b/vaft/vaft-ublock-origin.js). Keep any unrelated resource URLs.
-3. Restart the browser, open a Twitch stream, and look for `hookWorkerFetch (vaft) 37.0.1` in the DevTools console. At the next ad break, check whether the stream resumes on its own. If Twitch supplies only ad segments, the picture can remain blank during the break.
+1. In **Dashboard â†’ My filters**, add `twitch.tv##+js(twitch-videoad)` if it is missing and apply changes.
+2. In **Settings â†’ I am an advanced user â†’ gears**, replace the old VAFT URL in `userResourcesLocation` with the [raw 37.0.2 script](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/af6d35fa69c319245d86c6eea37cc6b8734cb7c6/vaft/vaft-ublock-origin.js). Keep any unrelated resource URLs.
+3. Restart the browser, open a Twitch stream, and look for `hookWorkerFetch (vaft) 37.0.2` in the DevTools console. At the next ad break, check whether the stream resumes on its own. The banner says **Waiting for live video** when VAFT is blanking the latest segments and has no live picture to show. If every available stream contains ads, the picture can remain blank until live footage returns.
 
 The offline playback checks run with `node --test tests/vaft-playback.test.cjs` on Node 22 or newer.
 
@@ -37,7 +37,7 @@ Alternatively:
 
 **There are better / easier to use methods in the above recommendations.**
 
-- vaft - [userscript](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js) / [ublock](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/c1da221d6e8e6ca04f36e15fde82a696eb24a31b/vaft/vaft-ublock-origin.js)
+- vaft - [userscript](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js) / [ublock](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/af6d35fa69c319245d86c6eea37cc6b8734cb7c6/vaft/vaft-ublock-origin.js)
   - Attempts to get a clean stream as fast as it can
   - If it fails to get a clean stream it removes ad segments (no playback until ad-free stream is found)
 - video-swap-new - [userscript](https://github.com/pixeltris/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js) / [ublock](https://raw.githubusercontent.com/pixeltris/TwitchAdSolutions/master/video-swap-new/video-swap-new-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/pixeltris/TwitchAdSolutions/f8f86706daf90daa534b26bce5b2f01238667d5f/video-swap-new/video-swap-new-ublock-origin.js)
