@@ -15,33 +15,39 @@ const datedBreak = adBreak.replace('ROLL=', 'CLASS="twitch-stitched-ad",START-DA
 const liveSource = '#EXT-X-DATERANGE:ID="source-live",CLASS="twitch-stream-source",START-DATE="2026-12-02T06:15:59.351Z",X-TV-TWITCH-STREAM-SOURCE="live"';
 const liveTail = '\n#EXTINF:2,live\nlive-a.ts\n#EXTINF:2,live\nlive-b.ts';
 
-// Run the distributed script and the exact worker it constructs. All playlist requests
-// go to the in-memory fetch below. The stub XHR supplies an empty original player worker.
-async function startWorker(filename) {
+function startPage(filename, overrides = {}) {
     let source = readFileSync(path.join(__dirname, '..', 'vaft', filename), 'utf8');
     if (filename.endsWith('-ublock-origin.js')) {
         const headerEnd = source.indexOf('\n');
         assert.equal(source.slice(0, headerEnd).trimEnd(), 'twitch-videoad.js text/javascript');
         source = source.slice(headerEnd + 1);
     }
-    class Worker {
-        constructor(url) { this.url = url; }
-        addEventListener() {}
+    class Worker extends EventTarget {
+        constructor(url) { super(); this.url = url; }
+        postMessage() {}
     }
     const quietConsole = { log() {}, warn() {}, error() {} };
     const page = vm.createContext({
         URL, Blob, Worker, console: quietConsole, setTimeout() {}, addEventListener() {},
-        document: { location: { hostname: 'www.twitch.tv' }, querySelector: () => null }
+        document: { location: { hostname: 'www.twitch.tv' }, querySelector: () => null },
+        ...overrides
     });
     page.window = page;
     vm.runInContext(source, page);
+    return page;
+}
+
+// Run the exact worker the distributed script constructs. All playlist requests go to
+// the in-memory fetch below. The stub XHR supplies an empty original player worker.
+async function startWorker(filename) {
+    const page = startPage(filename);
     const { url } = new page.Worker('blob:https://www.twitch.tv/fixture');
     const workerCode = await resolveObjectURL(url).text();
     URL.revokeObjectURL(url);
     const routes = new Map();
     const messages = [];
     const worker = vm.createContext({
-        URL, Response, Headers, console: quietConsole, addEventListener() {},
+        URL, Response, Headers, console: page.console, addEventListener() {},
         postMessage: message => messages.push(message),
         XMLHttpRequest: class {
             open() {}
@@ -62,6 +68,58 @@ async function startWorker(filename) {
 }
 
 for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
+    test(filename + ' coalesces a worker reload burst and preserves later recovery', t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        let reloads = 0;
+        let paused = false;
+        const logs = [];
+        const player = { isPaused: () => paused, play() {} };
+        const component = {
+            props: { mediaPlayerInstance: player, content: { type: 'live' } },
+            setPlayerActive() {}, setInitialPlaybackSettings() {}, setSrc() { reloads++; }
+        };
+        const root = { __reactContainerFixture: { stateNode: component } };
+        const location = new URL('https://www.twitch.tv/demo');
+        const page = startPage(filename, {
+            setTimeout, console: { log: msg => logs.push(msg) },
+            document: { location, querySelector: selector => selector === '#root' ? root : null }
+        });
+        const workers = Array.from({ length: 3 }, () => {
+            const worker = new page.Worker('blob:https://www.twitch.tv/fixture');
+            URL.revokeObjectURL(worker.url);
+            return worker;
+        });
+        const request = (worker, reason) => worker.dispatchEvent(new MessageEvent('message', {
+            data: { key: 'ReloadPlayer', reason }
+        }));
+        request(workers[0], 'ad start');
+        t.mock.timers.tick(7);
+        request(workers[1], 'ad start');
+        t.mock.timers.tick(9);
+        request(workers[2], 'ad end');
+        t.mock.timers.tick(100);
+        assert.equal(reloads, 1, 'three worker messages 16 ms apart should rebuild the player once');
+        assert.ok(logs.some(msg => msg.includes('3 worker requests') && msg.includes('ad end')));
+
+        request(workers[1], 'ad end');
+        t.mock.timers.tick(100);
+        assert.equal(reloads, 2, 'a later recovery still runs');
+        request(workers[1], 'ad end');
+        paused = true;
+        t.mock.timers.tick(100);
+        assert.equal(reloads, 2, 'a user pause during the batch is respected');
+        paused = false;
+        request(workers[0], 'ad start');
+        location.pathname = '/other-channel';
+        t.mock.timers.tick(100);
+        assert.equal(reloads, 2, 'a request for the previous channel cannot reload the new page');
+        request(workers[2], 'ad start');
+        page.reloadTwitchPlayer();
+        assert.equal(reloads, 3, 'manual reload stays immediate');
+        t.mock.timers.tick(100);
+        assert.equal(reloads, 3, 'the pending automatic reload was satisfied by the manual reload');
+    });
+
     test(filename + ' processes a playlist without server time or codecs', async () => {
         const { worker, routes } = await startWorker(filename);
         const body = masterBody.replace(',CODECS="avc1.640020"', '');
@@ -147,7 +205,7 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         routes.set(variant, live(15));
         await worker.fetch(variant);
         assert.equal(messages.at(-1).isStrippingAdSegments, false);
-        assert.equal(messages.filter(m => m.key === 'ReloadPlayer').length, 1);
+        assert.deepEqual(messages.filter(m => m.key === 'ReloadPlayer').map(m => m.reason), ['ad end']);
     });
 
     test(filename + ' ignores a late backup response after main video resumes', async () => {

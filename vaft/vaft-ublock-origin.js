@@ -2,7 +2,7 @@ twitch-videoad.js text/javascript
 (function() {
     if ( /(^|\.)twitch\.tv$/.test(document.location.hostname) === false ) { return; }
     'use strict';
-    const ourTwitchAdSolutionsVersion = 26;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 27;// Used to prevent conflicts with outdated versions of the scripts
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log("skipping vaft as there's another script active. ourVersion:" + ourTwitchAdSolutionsVersion + " activeVersion:" + window.twitchAdSolutionsVersion);
         return;
@@ -193,7 +193,7 @@ twitch-videoad.js text/javascript
                     } else if (e.data.key == 'PauseResumePlayer') {
                         doTwitchPlayerTask(true, false);
                     } else if (e.data.key == 'ReloadPlayer') {
-                        doTwitchPlayerTask(false, true);
+                        queueWorkerReload(e.data.reason);
                     }
                 });
                 this.addEventListener('message', async event => {
@@ -230,7 +230,7 @@ twitch-videoad.js text/javascript
         return req.responseText;
     }
     function hookWorkerFetch() {
-        console.log('hookWorkerFetch (vaft) 37.0.2');
+        console.log('hookWorkerFetch (vaft) 37.0.3');
         const realFetch = fetch;
         let reportedPlaylistError = false;
         async function fetchPlaylist(url, options, processPlaylist) {
@@ -562,7 +562,7 @@ twitch-videoad.js text/javascript
                 streamInfo.IsUsingModifiedM3U8 = true;
                 streamInfo.LastPlayerReload = Date.now();
                 postMessage({
-                    key: 'ReloadPlayer'
+                    key: 'ReloadPlayer', reason: 'ad start'
                 });
             }
             const adSearch = currentResolution.adSearch ??= {};
@@ -671,7 +671,7 @@ twitch-videoad.js text/javascript
                 streamInfo.IsUsingModifiedM3U8 = false;
                 streamInfo.LastPlayerReload = Date.now();
                 postMessage({
-                    key: 'ReloadPlayer'
+                    key: 'ReloadPlayer', reason: 'ad end'
                 });
             } else {
                 postMessage({
@@ -914,7 +914,29 @@ twitch-videoad.js text/javascript
             state: playerState
         };
     }
-    function doTwitchPlayerTask(isPausePlay, isReload) {
+    let pendingWorkerReload = null;
+    function queueWorkerReload(reason) {
+        const pageUrl = document.location.href;
+        if (pendingWorkerReload && pendingWorkerReload.pageUrl === pageUrl) {
+            pendingWorkerReload.count++;
+            pendingWorkerReload.reason = reason;
+            return;
+        }
+        const batch = { pageUrl, reason, count: 1 };
+        pendingWorkerReload = batch;
+        // Workers can report the same transition a few milliseconds apart. Give them
+        // one fixed window so even a continuing burst cannot postpone the first reload.
+        setTimeout(() => {
+            if (pendingWorkerReload !== batch) {
+                return;
+            }
+            pendingWorkerReload = null;
+            if (document.location.href === pageUrl) {
+                doTwitchPlayerTask(false, true, batch);
+            }
+        }, 100);
+    }
+    function doTwitchPlayerTask(isPausePlay, isReload, batch) {
         const playerAndState = getPlayerAndState();
         if (!playerAndState) {
             console.log('Could not find react root');
@@ -959,7 +981,9 @@ twitch-videoad.js text/javascript
                     localStorage.setItem(lsKeyQuality, JSON.stringify({default:player.core.state.quality.group}));
                 }
             } catch {}
-            console.log('Reloading Twitch player');
+            pendingWorkerReload = null;
+            const trigger = batch ? `, ${batch.count} worker request${batch.count === 1 ? '' : 's'}, last ${batch.reason || 'unspecified'}` : '';
+            console.log(`Reloading Twitch player (vaft 37.0.3${trigger})`);
             playerState.setSrc({ isNewMediaPlayerInstance: true, refreshAccessToken: true });
             postTwitchWorkerMessage('TriggeredPlayerReload');
             player.play();
