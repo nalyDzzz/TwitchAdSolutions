@@ -173,12 +173,13 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
 
         request(workers[1], 'ad end');
         t.mock.timers.tick(1500);
-        assert.equal(reloads, 2, 'a later recovery still runs');
+        assert.equal(reloads, 1, 'a repeated end cannot rebuild the same stalled player twice');
         request(workers[1], 'ad end');
         paused = true;
         t.mock.timers.tick(1500);
-        assert.equal(reloads, 2, 'a user pause during the batch is respected');
+        assert.equal(reloads, 1, 'a user pause during the batch is respected');
         paused = false;
+        location.pathname = '/next-stream';
 
         // Brave reported end -> start -> end 472 and 513 ms apart, then continued stripping.
         request(workers[0], 'ad end');
@@ -188,30 +189,94 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         request(workers[2], 'ad end');
         banner(true);
         t.mock.timers.tick(3000);
-        assert.equal(reloads, 2, 'contradictory transitions must not repeatedly empty the player');
+        assert.equal(reloads, 1, 'contradictory transitions must not repeatedly empty the player');
         banner(false, 'different-channel');
         t.mock.timers.tick(1500);
-        assert.equal(reloads, 2, 'an unrelated channel cannot confirm recovery');
+        assert.equal(reloads, 1, 'an unrelated channel cannot confirm recovery');
         banner(false);
         t.mock.timers.tick(800);
         banner(true);
         t.mock.timers.tick(1000);
-        assert.equal(reloads, 2, 'a new ad report interrupts end confirmation');
+        assert.equal(reloads, 1, 'a new ad report interrupts end confirmation');
         banner(false);
         t.mock.timers.tick(800);
         banner(false);
         t.mock.timers.tick(700);
-        assert.equal(reloads, 3, 'consistent clean reports allow exactly one recovery');
+        assert.equal(reloads, 2, 'consistent clean reports allow exactly one recovery');
 
         request(workers[0], 'ad start');
         location.pathname = '/other-channel';
         t.mock.timers.tick(100);
-        assert.equal(reloads, 3, 'a request for the previous channel cannot reload the new page');
+        assert.equal(reloads, 2, 'a request for the previous channel cannot reload the new page');
         request(workers[2], 'ad start');
         page.reloadTwitchPlayer();
-        assert.equal(reloads, 4, 'manual reload stays immediate');
+        assert.equal(reloads, 3, 'manual reload stays immediate');
         t.mock.timers.tick(100);
-        assert.equal(reloads, 4, 'the pending automatic reload was satisfied by the manual reload');
+        assert.equal(reloads, 3, 'the pending automatic reload was satisfied by the manual reload');
+    });
+
+    test(filename + ' bounds repeated ad transitions and recovers a post-ad spinner once', t => {
+        t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+        let reloads = 0;
+        let restarts = 0;
+        let wantsPlayback = true;
+        const video = { paused: true, readyState: 0, currentTime: 0, videoWidth: 0, buffered: { length: 0 } };
+        const component = {
+            props: { mediaPlayerInstance: { isPaused: () => false, play() {} }, content: { type: 'live' } },
+            setPlayerActive() {}, setInitialPlaybackSettings() {}, setSrc() { reloads++; }
+        };
+        const react = { __reactContainerFixture: { stateNode: component } };
+        const overlay = { style: {}, P: {} };
+        const root = { querySelector(selector) {
+            if (selector === 'video') return video;
+            if (selector === '.adblock-overlay') return overlay;
+            if (selector.includes('data-a-player-state="playing"')) return wantsPlayback ? {} : null;
+            if (selector.includes('Restart player')) return { click: () => restarts++ };
+            return null;
+        } };
+        const page = startPage(filename, { setTimeout, clearTimeout, Date,
+            document: { location: new URL('https://www.twitch.tv/demo'),
+                querySelector: s => ({ '.video-player': root, '#root': react })[s] || null } });
+        const worker = new page.Worker('blob:https://www.twitch.tv/fixture');
+        URL.revokeObjectURL(worker.url);
+        const send = data => worker.dispatchEvent(new MessageEvent('message', { data: { channelName: 'demo', ...data } }));
+        const tick = ms => { for (let elapsed = 0; elapsed < ms; elapsed += 100) t.mock.timers.tick(100); };
+        for (let i = 0; i < 11; i++) {
+            send({ key: 'ReloadPlayer', reason: 'ad start' });
+            send({ key: 'UpdateAdBlockBanner', hasAds: true });
+            tick(400);
+            send({ key: 'ReloadPlayer', reason: 'ad end' });
+            send({ key: 'UpdateAdBlockBanner', hasAds: false });
+            tick(1900);
+        }
+        assert.equal(reloads, 2, '11 start/end cycles get at most one rebuild per transition type');
+        assert.equal(restarts, 0);
+        send({ key: 'UpdateAdBlockBanner', hasAds: true });
+        tick(24000);
+        assert.equal(restarts, 0, 'leave the player alone during an ongoing ad');
+        send({ key: 'UpdateAdBlockBanner', hasAds: false });
+        wantsPlayback = false;
+        tick(24000);
+        assert.equal(restarts, 0, 'a deliberate pause cannot trigger a spinner restart');
+        wantsPlayback = true;
+        tick(19000);
+        assert.equal(restarts, 0);
+        tick(2500);
+        assert.equal(restarts, 1, 'empty video while Twitch reports playing gets one restart');
+        tick(65000);
+        assert.equal(restarts, 1, 'continued lack of video cannot rearm recovery');
+        Object.assign(video, { paused: false, readyState: 4, currentTime: 1, videoWidth: 1920 });
+        tick(1000);
+        Object.assign(video, { paused: true, readyState: 0, currentTime: 0, videoWidth: 0 });
+        tick(24000);
+        assert.equal(restarts, 1, 'a single playable sample cannot rearm the same spinner');
+        Object.assign(video, { paused: false, readyState: 4, currentTime: 1, videoWidth: 1920 });
+        tick(1000);
+        video.currentTime = 12;
+        tick(1000);
+        send({ key: 'ReloadPlayer', reason: 'ad start' });
+        tick(100);
+        assert.equal(reloads, 3, 'a new break can switch codecs after sustained clean playback');
     });
 
     test(filename + ' processes a playlist without server time or codecs', async () => {
