@@ -369,6 +369,45 @@ for (const filename of ['vaft-ublock-origin.js', 'vaft.user.js']) {
         assert.deepEqual(messages.filter(m => m.key === 'ReloadPlayer').map(m => m.reason), ['ad end']);
     });
 
+    test(filename + ' chooses live segments over an ad-only fallback', async () => {
+        const unmarkedAd = adBreak.split('\n').filter(line => !line.startsWith('#EXT-X-DATERANGE')).join('\n');
+        const resumed = datedBreak + '\n' + liveSource + liveTail;
+        const onlyOneLive = resumed.slice(0, resumed.lastIndexOf('\n#EXTINF:'));
+        const newerAd = resumed + '\n#EXT-X-DATERANGE:CLASS="twitch-stitched-ad",START-DATE="2026-12-02T06:16:02Z"';
+        for (const [first, second, expectSecond] of [
+            [unmarkedAd, live(13), true],
+            [adBreak, resumed, true],
+            [adBreak, onlyOneLive, false],
+            [adBreak, newerAd, false],
+            [adBreak, resumed.replace('SEQUENCE:12', 'SEQUENCE:5000'), false],
+            [adBreak, resumed.replace('#EXT-X-MEDIA-SEQUENCE:12\n', ''), false],
+            [adBreak, resumed.replace('live-b.ts', '#EXT-X-GAP\nlive-b.ts'), false],
+            [adBreak, adBreak, false],
+        ]) {
+            const { worker, routes, messages } = await startWorker(filename);
+            await worker.fetch(master);
+            const info = worker.StreamInfosByUrl[variant];
+            info.LastPlayerReload = 0;
+            worker.BackupPlayerTypes = ['first-CACHED', 'second-CACHED'];
+            worker.FallbackPlayerType = 'first-CACHED';
+            info.BackupEncodingsM3U8Cache['first-CACHED'] = masterBody.replace(variant, backup);
+            info.BackupEncodingsM3U8Cache['second-CACHED'] = masterBody.replace(variant, backup + '?second');
+            routes.set(variant, adBreak);
+            routes.set(backup, first);
+            routes.set(backup + '?second', second);
+            const actual = await (await worker.fetch(variant)).text();
+            assert.equal(actual, expectSecond ? second : first);
+            assert.equal(info.ActiveBackupPlayerType, expectSecond ? 'second-CACHED' : 'first-CACHED');
+            assert.equal(messages.at(-1).waitingForLiveVideo, !expectSecond);
+            if (second.includes('SEQUENCE:5000')) {
+                assert.equal(messages.at(-1).backupReport,
+                    'first-CACHED=no live-labelled tail | second-CACHED=live tail, timeline mismatch');
+            }
+            assert.equal(worker.AdSegmentCache.has('live-b.ts'), false);
+            if (actual === resumed) assert.equal(worker.AdSegmentCache.has('ad.ts'), true);
+        }
+    });
+
     test(filename + ' distinguishes a missing backup from an HEVC codec switch', async () => {
         const { worker, routes, messages } = await startWorker(filename);
         const hevc = variant + '&codec=hevc';
