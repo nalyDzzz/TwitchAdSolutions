@@ -1,13 +1,13 @@
 # TwitchAdSolutions
 
-This fork maintains VAFT from the archived [pixeltris project](https://github.com/pixeltris/TwitchAdSolutions). Test build **37.0.4** waits for conflicting ad-start and ad-end reports to settle before reloading the player again. If Twitch displays error #4000 with Play disabled during an ad wait, VAFT attempts one player restart. A manual restart restored playback in Brave in the observed case. Automatic recovery still needs a live test. VAFT also checks segment numbers before switching streams, following the approach documented in [ryanbr's December 9 release](https://github.com/ryanbr/TwitchAdSolutions/releases/tag/v68.5.130).
+This fork maintains VAFT from the archived [pixeltris project](https://github.com/pixeltris/TwitchAdSolutions). In Brave, build 37.0.4 issued 22 player reloads during one ad break and left the stream spinning. Test build **37.0.5** allows one ad-start reload and one ad-end reload until the video clock advances through ten seconds of clean playback. If Twitch reports playback is active after an ad ends and the video stays empty for 20 seconds, VAFT attempts one restart. The sequence passes offline tests. Automatic recovery still needs a live test. VAFT also checks segment numbers before switching streams, following the approach documented in [ryanbr's December 9 release](https://github.com/ryanbr/TwitchAdSolutions/releases/tag/v68.5.130).
 
 ### Test VAFT with uBlock Origin
 
 1. In **Dashboard â†’ My filters**, add `twitch.tv##+js(twitch-videoad)` if it is missing and apply changes.
-2. In **Settings â†’ I am an advanced user â†’ gears**, replace the old VAFT URL in `userResourcesLocation` with the [raw 37.0.4 script](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/93d26305956903387924ca06c8e31939bd0ef7e8/vaft/vaft-ublock-origin.js). Keep any unrelated resource URLs.
+2. In **Settings â†’ I am an advanced user â†’ gears**, replace the old VAFT URL in `userResourcesLocation` with the [raw 37.0.5 script](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/07ec16f674a1822f94af5bbc7f67971e4ee390bd/vaft/vaft-ublock-origin.js). Keep any unrelated resource URLs.
 3. Save the setting. In **Filter lists**, click the clock next to **uBlock filters**, click **Update now**, then reload the Twitch tab.
-4. To confirm the build in Twitch DevTools, enter `window.twitchAdSolutionsVersion` in the page console. This build returns `28`. During an ad break, the console logs the reason for **Waiting for live video**. If every available stream contains ads, the picture can remain blank until live footage returns.
+4. To confirm the build in Twitch DevTools, enter `window.twitchAdSolutionsVersion` in the page console. This build returns `29`. During an ad break, the console logs the reason for **Waiting for live video**. If every available stream contains ads, the picture can remain blank until live footage returns.
 
 The offline playback checks run with `node --test tests/vaft-playback.test.cjs` on Node 22 or newer.
 
@@ -38,7 +38,7 @@ Alternatively:
 
 **There are better / easier to use methods in the above recommendations.**
 
-- vaft - [userscript](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js) / [ublock](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/93d26305956903387924ca06c8e31939bd0ef7e8/vaft/vaft-ublock-origin.js)
+- vaft - [userscript](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft.user.js) / [ublock](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/master/vaft/vaft-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/nalyDzzz/TwitchAdSolutions/07ec16f674a1822f94af5bbc7f67971e4ee390bd/vaft/vaft-ublock-origin.js)
   - Attempts to get a clean stream as fast as it can
   - If it fails to get a clean stream it removes ad segments (no playback until ad-free stream is found)
 - video-swap-new - [userscript](https://github.com/pixeltris/TwitchAdSolutions/raw/master/video-swap-new/video-swap-new.user.js) / [ublock](https://raw.githubusercontent.com/pixeltris/TwitchAdSolutions/master/video-swap-new/video-swap-new-ublock-origin.js) / [ublock (permalink)](https://raw.githubusercontent.com/pixeltris/TwitchAdSolutions/f8f86706daf90daa534b26bce5b2f01238667d5f/video-swap-new/video-swap-new-ublock-origin.js)
